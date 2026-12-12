@@ -118,6 +118,14 @@
     margin:16px 0 0;padding:12px 14px;background:#f4efec;border-radius:7px;
     font-size:14px;color:var(--ink);
   }
+  .guard{
+    margin:0 0 18px;padding:13px 15px;background:#fbf3ea;border-left:4px solid #b5762f;
+    border-radius:4px;font-size:14.5px;line-height:1.55;
+  }
+  .guard button{
+    display:block;margin-top:11px;padding:9px 16px;min-height:38px;font-size:14px;
+    background:#fff;color:var(--ink);border:1px solid #b5762f;border-radius:6px;
+  }
   .status .k{color:var(--muted)}
   footer{
     margin-top:26px;padding-top:16px;border-top:1px solid var(--line);
@@ -153,11 +161,12 @@
     </figure>
     <figure>
       <canvas id="cvOut"></canvas>
-      <figcaption>After</figcaption>
+      <figcaption id="capAfter">After</figcaption>
     </figure>
   </section>
 
   <section class="card" id="controls">
+    <p class="guard" id="guard" hidden></p>
     <div class="stage">
       <h2>Stages 1-3 · fuzzy image</h2>
       <label class="check"><input type="checkbox" id="auto" checked> Choose &phi; automatically (100 values, highest entropy)</label>
@@ -216,10 +225,13 @@
     run: document.getElementById("run"),
     reset: document.getElementById("reset"),
     save: document.getElementById("save"),
-    status: document.getElementById("status")
+    status: document.getElementById("status"),
+    guard: document.getElementById("guard"),
+    capAfter: document.getElementById("capAfter")
   };
 
-  var state = { imageData: null, w: 0, h: 0, busy: false, result: null };
+  var state = { imageData: null, w: 0, h: 0, busy: false, result: null,
+                stats: null, force: false };
 
   // ---------------------------------------------------------------- helpers
   function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -384,6 +396,59 @@
     return e;
   }
 
+  // Is this photo dark enough for the method? A bright photo comes out washed
+  // out, so the app says so instead of running.
+  function imageStats(data) {
+    var n = data.length / 4, hist = new Int32Array(256);
+    var sum = 0, dark = 0, i, p, v;
+    for (i = 0, p = 0; i < n; i++, p += 4) {
+      v = data[p] > data[p + 1] ? (data[p] > data[p + 2] ? data[p] : data[p + 2])
+                                : (data[p + 1] > data[p + 2] ? data[p + 1] : data[p + 2]);
+      hist[v]++;
+      sum += v;
+      if (v < 70) dark++;
+    }
+    function percentile(q) {
+      var target = q * n, acc = 0;
+      for (var k = 0; k < 256; k++) { acc += hist[k]; if (acc >= target) return k; }
+      return 255;
+    }
+    var mean = sum / n;
+    var darkFraction = dark / n;
+    return {
+      mean: mean,
+      spread: percentile(0.95) - percentile(0.05),
+      darkFraction: darkFraction,
+      bright: (mean > 110) || (darkFraction < 0.08)
+    };
+  }
+
+  function showGuard() {
+    var m = Math.round(state.stats.mean);
+    el.guard.innerHTML = "";
+    var text = document.createElement("span");
+    text.textContent = "This photo is already bright (average brightness " + m +
+      " of 255), so the method would only wash it out. It works on dark photos, " +
+      "and this one was left as it is.";
+    el.guard.appendChild(text);
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "Run anyway";
+    btn.addEventListener("click", function () {
+      state.force = true;
+      el.guard.hidden = true;
+      run();
+    });
+    el.guard.appendChild(btn);
+    el.guard.hidden = false;
+
+    // show the untouched photo on the right, so nothing looks broken
+    el.cvOut.getContext("2d").drawImage(el.cvIn, 0, 0);
+    el.capAfter.textContent = "After: not changed";
+    el.save.hidden = true;
+    setStatus("Nothing ran. The photo is already bright, so it was left as it is.");
+  }
+
   // Sec. III-E: try every phi, keep the one with the highest entropy.
   function choosePhi(channel, w, h, sigma, onProgress) {
     var small = downscale(channel, w, h, SEARCH_MAX);
@@ -442,11 +507,19 @@
       state.imageData = ctx.getImageData(0, 0, cw, ch);
       state.w = cw; state.h = ch;
       state.result = null;
+      state.force = false;
+      state.stats = imageStats(state.imageData.data);
       el.panels.hidden = false;
       el.save.hidden = true;
       el.run.disabled = false;
+      el.capAfter.textContent = "After";
       URL.revokeObjectURL(url);
-      run();
+      if (state.stats.bright) {
+        showGuard();
+      } else {
+        el.guard.hidden = true;
+        run();
+      }
     };
     img.onerror = function () {
       setStatus("The browser could not open that image.");
@@ -459,6 +532,7 @@
 
   function run() {
     if (!state.imageData || state.busy) return;
+    if (state.stats && state.stats.bright && !state.force) { showGuard(); return; }
     state.busy = true;
     el.run.disabled = true;
 
@@ -500,6 +574,7 @@
         setStatus("Steps 1-7 ran &middot; " + how + " &middot; &sigma; = " + sigma +
                   " &middot; " + seconds.toFixed(1) + " s");
 
+        el.capAfter.textContent = "After";
         el.save.hidden = false;
         state.result = el.cvOut.toDataURL("image/png");
         el.save.href = state.result;
@@ -554,8 +629,13 @@
     el.phiOut.textContent = "auto";
     el.sigma.value = DEFAULT_SIGMA;
     el.sigmaOut.textContent = String(DEFAULT_SIGMA);
-    if (state.imageData) run();
-    else setStatus("Back to the defaults: automatic &phi;, &sigma; = 25. Add a photo to start.");
+    state.force = false;
+    if (state.imageData) {
+      if (state.stats && state.stats.bright) showGuard();
+      else run();
+    } else {
+      setStatus("Back to the defaults: automatic &phi;, &sigma; = 25. Add a photo to start.");
+    }
   });
 
   // paste a copied image
