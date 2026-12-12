@@ -180,9 +180,9 @@
     <div class="stage">
       <h2>Stages 4-5 · Retinex and equalization</h2>
       <div class="field">
-        <div class="top"><label for="sigma">&sigma; (blur that separates the light)</label><output id="sigmaOut">25</output></div>
-        <input type="range" id="sigma" min="5" max="60" step="1" value="25">
-        <p class="note">Small &sigma; keeps the light local and lifts less; large &sigma; treats the whole frame as one light and lifts more.</p>
+        <div class="top"><label for="sigma">&sigma; (how slowly the light is allowed to change)</label><output id="sigmaOut">5%</output></div>
+        <input type="range" id="sigma" min="1" max="15" step="0.5" value="5">
+        <p class="note">A share of the image's long side, 5% by default. The illumination is the light in the room, so it changes slowly; a small value follows the objects instead of the light.</p>
       </div>
     </div>
 
@@ -207,9 +207,10 @@
 
   // Parameters, named as in the paper.
   var PHI_MIN = 0.01, PHI_MAX = 1.00, PHI_STEP = 0.01;
-  var DEFAULT_SIGMA = 25, DEFAULT_PHI = 0.17;
-  var WORK_MAX = 1600;    // longest side of the processed image
-  var SEARCH_MAX = 512;   // longest side of the small copy used to pick phi
+  var DEFAULT_SIGMA_PCT = 5, DEFAULT_PHI = 0.17;
+  var SIGMA_MIN_PX = 6;    // never smooth with a kernel smaller than this
+  var WORK_MAX = 1600;     // longest side of the processed image
+  var SEARCH_MAX = 512;    // longest side of the small copy used to pick phi
 
   var el = {
     drop: document.getElementById("drop"),
@@ -396,6 +397,17 @@
     return e;
   }
 
+  function sigmaPixels(w, h) {
+    return Math.max(SIGMA_MIN_PX, (Number(el.sigma.value) / 100) * Math.max(w, h));
+  }
+
+  function updateSigmaLabel() {
+    var px = state.w ? sigmaPixels(state.w, state.h) : 0;
+    var pct = Number(el.sigma.value);
+    el.sigmaOut.textContent = (pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1)) + '%' +
+      (px ? ' (' + Math.round(px) + ' px)' : '');
+  }
+
   // Is this photo dark enough for the method? A bright photo comes out washed
   // out, so the app says so instead of running.
   function imageStats(data) {
@@ -514,6 +526,7 @@
       el.run.disabled = false;
       el.capAfter.textContent = "After";
       URL.revokeObjectURL(url);
+      updateSigmaLabel();
       if (state.stats.bright) {
         showGuard();
       } else {
@@ -536,13 +549,14 @@
     state.busy = true;
     el.run.disabled = true;
 
-    var sigma = Number(el.sigma.value);
+    var sigma = 0;
     var autoPhi = el.auto.checked;
     var manualPhi = Number(el.phi.value);
     var data = state.imageData.data;
     var w = state.w, h = state.h, n = w * h;
+    sigma = sigmaPixels(w, h);
 
-    setStatus("Working: " + w + " &times; " + h + " px, &sigma; = " + sigma + (autoPhi ? ", choosing &phi; over 100 values..." : ", &phi; = " + manualPhi.toFixed(2) + "..."));
+    setStatus("Working: " + w + " &times; " + h + " px, &sigma; = " + Math.round(sigma) + " px" + (autoPhi ? ", choosing &phi; over 100 values..." : ", &phi; = " + manualPhi.toFixed(2) + "..."));
     var started = performance.now();
 
     // let the status paint before the heavy loop starts
@@ -571,8 +585,8 @@
         var how = autoPhi
           ? "&phi; = " + phi.toFixed(2) + " (best of 100 by entropy)"
           : "&phi; = " + phi.toFixed(2) + " (set by hand)";
-        setStatus("Steps 1-7 ran &middot; " + how + " &middot; &sigma; = " + sigma +
-                  " &middot; " + seconds.toFixed(1) + " s");
+        setStatus("Steps 1-7 ran &middot; " + how + " &middot; &sigma; = " + Math.round(sigma) + " px &middot; " +
+                  seconds.toFixed(1) + " s");
 
         el.capAfter.textContent = "After";
         el.save.hidden = false;
@@ -617,9 +631,7 @@
   el.phi.addEventListener("input", function () {
     el.phiOut.textContent = Number(el.phi.value).toFixed(2);
   });
-  el.sigma.addEventListener("input", function () {
-    el.sigmaOut.textContent = el.sigma.value;
-  });
+  el.sigma.addEventListener("input", updateSigmaLabel);
 
   el.run.addEventListener("click", run);
   el.reset.addEventListener("click", function () {
@@ -627,8 +639,8 @@
     el.phi.value = DEFAULT_PHI;
     el.phi.disabled = true;
     el.phiOut.textContent = "auto";
-    el.sigma.value = DEFAULT_SIGMA;
-    el.sigmaOut.textContent = String(DEFAULT_SIGMA);
+    el.sigma.value = DEFAULT_SIGMA_PCT;
+    updateSigmaLabel();
     state.force = false;
     if (state.imageData) {
       if (state.stats && state.stats.bright) showGuard();
